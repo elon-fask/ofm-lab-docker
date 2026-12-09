@@ -1,0 +1,119 @@
+# Lab dashboard: chat (Open WebUI) + tasks (Vikunja) + automation (n8n, Windmill)
+# Talks to the OFM standalone API (../ofm-docker) through host.docker.internal.
+#
+# Quick start:
+#   ./scripts/start.sh            # chat + tasks only (light)
+#   ./scripts/start.sh --all       # chat + tasks + n8n + Windmill
+#
+# Ports (override in .env):
+#   3000  Open WebUI   chat web UI against OFM models
+#   3456  Vikunja      kanban / lists / Gantt tasks
+#   5678  n8n          visual workflows (Telegram, GitHub, OFM calls)
+#   8000  Windmill     code-first Python/TS scripts + scheduled jobs
+
+name: lab
+
+networks:
+  labnet:
+    driver: bridge
+
+services:
+  # ---------- Chat ----------
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: lab-open-webui
+    ports:
+      - "${OPEN_WEBUI_PORT:-3000}:8080"
+    environment:
+      # OFM OpenAI-compatible endpoint (filled by scripts/sync-ofm-key.sh)
+      OPENAI_API_BASE_URLS: ${OFM_BASE_URL:-http://host.docker.internal:18900/v1}
+      OPENAI_API_KEYS: ${OFM_API_KEY:-}
+      OPENAI_API_BASE_URL: ${OFM_BASE_URL:-http://host.docker.internal:18900/v1}
+      OPENAI_API_KEY: ${OFM_API_KEY:-}
+      WEBUI_AUTH: "true"
+      ENABLE_OPENAI_API: "true"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data/open-webui:/app/backend/data
+    restart: unless-stopped
+    networks:
+      - labnet
+
+  # ---------- Tasks ----------
+  vikunja:
+    image: vikunja/vikunja:latest
+    container_name: lab-vikunja
+    ports:
+      - "${VIKUNJA_PORT:-3456}:3456"
+    environment:
+      VIKUNJA_SERVICE_PUBLICURL: http://localhost:${VIKUNJA_PORT:-3456}/
+      VIKUNJA_SERVICE_ENABLEREGISTRATION: "true"
+      VIKUNJA_DATABASE: sqlite
+    volumes:
+      - ./data/vikunja/vikunja.db:/app/vikunja.db
+    restart: unless-stopped
+    networks:
+      - labnet
+
+  # ---------- Automation: n8n (visual workflows) ----------
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: lab-n8n
+    profiles:
+      - automation
+    ports:
+      - "${N8N_PORT:-5678}:5678"
+    environment:
+      N8N_HOST: localhost
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      WEBHOOK_URL: http://localhost:${N8N_PORT:-5678}/
+      GENERIC_TIMEZONE: ${TZ:-Africa/Casablanca}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-change-me-to-a-long-random-string}
+      N8N_SECURE_COOKIE: "false"
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data/n8n:/home/node/.n8n
+    restart: unless-stopped
+    networks:
+      - labnet
+
+  # ---------- Automation: Windmill (code-first) ----------
+  windmill-db:
+    image: postgres:16-alpine
+    container_name: lab-windmill-db
+    profiles:
+      - automation
+    environment:
+      POSTGRES_USER: windmill
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-windmill}
+      POSTGRES_DB: windmill
+    volumes:
+      - ./data/windmill-pg:/var/lib/postgresql/data
+    restart: unless-stopped
+    networks:
+      - labnet
+
+  windmill:
+    image: ghcr.io/windmill-labs/windmill:main
+    container_name: lab-windmill
+    profiles:
+      - automation
+    ports:
+      - "${WINDMILL_PORT:-8000}:8000"
+    environment:
+      DATABASE_URL: postgresql://windmill:${POSTGRES_PASSWORD:-windmill}@windmill-db:5432/windmill
+      BASE_URL: http://localhost:${WINDMILL_PORT:-8000}/
+      NUM_WORKERS: "2"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data/windmill:/app/windmill
+    depends_on:
+      - windmill-db
+    restart: unless-stopped
+    networks:
+      - labnet

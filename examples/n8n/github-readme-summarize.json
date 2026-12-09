@@ -1,0 +1,76 @@
+{
+  "name": "GitHub README -> OFM summary (starter)",
+  "nodes": [
+    {
+      "id": "schedule",
+      "name": "Every 6 hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0],
+      "parameters": {
+        "rule": {
+          "interval": [
+            { "field": "hours", "hoursInterval": 6 }
+          ]
+        }
+      }
+    },
+    {
+      "id": "fetch",
+      "name": "Fetch README",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [280, 0],
+      "parameters": {
+        "method": "GET",
+        "url": "https://raw.githubusercontent.com/Ebony-Vinyl/dsh-our-free-model/main/README.md",
+        "responseFormat": "text",
+        "options": {}
+      }
+    },
+    {
+      "id": "ofm",
+      "name": "Ask OFM model",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [560, 0],
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:18900/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "Bearer YOUR_OFM_KEY" }
+          ]
+        },
+        "sendBody": true,
+        "bodyType": "json",
+        "jsonBody": "={\"model\":\"deepseek-v4.1-flash-free\",\"stream\":false,\"messages\":[{\"role\":\"user\",\"content\":\"Summarize this README in 5 bullet points for a developer:\\n\" + $json}]}",
+        "options": {}
+      }
+    },
+    {
+      "id": "telegram",
+      "name": "Send to Telegram (disabled)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [840, 0],
+      "disabled": true,
+      "parameters": {
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "text": "={{ $json.choices[0].message.content }}",
+        "additionalFields": {}
+      },
+      "credentials": {
+        "telegramApi": { "id": "1", "name": "Telegram bot" }
+      }
+    }
+  ],
+  "connections": {
+    "schedule": { "main": [{ "node": "fetch", "type": "main", "index": 0 }] },
+    "fetch":    { "main": [{ "node": "ofm",   "type": "main", "index": 0 }] },
+    "ofm":      { "main": [{ "node": "telegram", "type": "main", "index": 0 }] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": []
+}
