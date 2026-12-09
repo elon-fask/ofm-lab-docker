@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stop all lab containers (data kept under ./data).
+# Stop all lab + OFM containers (data kept under ./data).
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 docker compose --profile automation stop

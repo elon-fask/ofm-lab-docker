@@ -1,145 +1,139 @@
-# Lab Dashboard — chat + tasks + automation
+# Unified OFM + Lab
 
-A self-hosted web dashboard that sits on top of the local **OFM**
-(`../ofm-docker`, OpenAI-compatible API on `http://localhost:18900/v1`):
+One Docker project that runs the **Our Free Model (OFM)** backend together with
+the **Lab dashboard** — chat, tasks, and automation — all interconnected on a
+single Docker network.
 
-| Layer | Service | Port | Purpose |
+## What's inside
+
+| Service | Image | Port | Purpose |
 |---|---|---|---|
-| Chat | **Open WebUI** | `3000` | Web chat against the OFM free models; history, sessions, documents |
-| Tasks | **Vikunja** | `3456` | Kanban boards, lists, Gantt, labels, assignees |
-| Automation | **n8n** | `5678` | Visual workflows: GitHub README / Telegram ingestion, scheduled jobs, OFM calls, results pushed out |
-| Automation | **Windmill** | `8000` | Code-first Python/TypeScript scripts as flows with scheduled runs |
+| **ofm** | built from `Dockerfile` | 18900 / 18901 | Our Free Model standalone server — OpenAI-compatible API at `/v1`, management UI, LAN relay |
+| **open-webui** | `ghcr.io/open-webui/open-webui:main` | 3000 | Web chat against OFM models |
+| **vikunja** | `vikunja/vikunja:latest` | 3456 | Kanban boards, lists, Gantt, tasks |
+| **n8n** | `n8nio/n8n:latest` | 5678 | Visual workflows (`--all` profile) |
+| **windmill** + **windmill-db** | `ghcr.io/windmill-labs/windmill:main` / `postgres:16-alpine` | 8000 | Code-first Python/TS scripts (`--all` profile) |
 
-All data lives in `./data/<service>` (bind mounts) so the stack can stay on
-`/goinfre/$USER` when the home partition is full.
+All containers share the `labnet` bridge network, so lab services reach OFM at
+`http://ofm:18900/v1` via Docker DNS — no `host.docker.internal` needed.
 
-## Layout (sibling to the OFM project)
+## Layout
 
 ```
-/goinfre/$USER/
-├── ofm-docker/          # local model API (port 18900 / 18901)
-└── lab-docker/          # this dashboard
-    ├── docker-compose.yml
-    ├── .env              # copied from .env.example; OFM_API_KEY auto-filled
-    ├── data/             # all persistent state
-    ├── scripts/
-    └── examples/         # starter n8n workflow + Windmill script
+ofm-lab/
+├── Dockerfile              # OFM standalone image (node:22 + socat + upstream tarball)
+├── docker-compose.yml      # all services on shared labnet network
+├── .env.example            # copy to .env, adjust ports/keys
+├── .gitignore
+├── README.md               # this file
+├── data/                   # bind mounts: ./data/ofm, ./data/open-webui, ...
+├── scripts/
+│   ├── entrypoint.sh       # OFM container entrypoint (node + socat)
+│   ├── get-key.sh          # print forwardKey / standaloneLanKey
+│   ├── test-api.sh         # GET /v1/models smoke test
+│   ├── ofm-chat.sh         # interactive OpenCode-style chat CLI
+│   ├── start.sh            # OFM + chat + tasks (--all adds n8n + Windmill)
+│   ├── stop.sh             # stop all containers
+│   ├── status.sh           # containers, ports, OFM model count
+│   ├── sync-ofm-key.sh     # copy forwardKey into .env, reload Open WebUI
+│   ├── reset.sh            # fix ./data permissions, restart
+│   ├── check-ofm-connection.sh  # diagnose OFM connectivity
+│   ├── setup-docker-goinfre.sh  # redirect Docker state to /goinfre
+│   └── start-rootless-docker.sh # rootless Docker daemon on goinfre
+├── examples/
+│   ├── n8n/github-readme-summarize.json
+│   └── windmill/summarize_readme.py
+└── ofm-docker/             # legacy ofm-docker branch sources (reference)
 ```
 
-The dashboard reaches OFM through `host.docker.internal:18900`
-(compose sets `host-gateway` on Linux and rootless Docker automatically).
-
-## Requirements
-
-- The OFM stack already running: `cd ../ofm-docker && docker compose up -d`
-- Docker Engine + Compose plugin
-- Ports free: `3000, 3456` (always), `5678, 8000` (automation profile only)
-
-## Quick start (chat + tasks, light)
+## Quick start
 
 ```bash
-cd /goinfre/$USER/lab-docker
+# 1. Copy env defaults
 cp .env.example .env
+
+# 2. Build + start OFM, Open WebUI, Vikunja
 ./scripts/start.sh
-./scripts/sync-ofm-key.sh      # copies OFM forwardKey into .env, reloads chat UI
+
+# 3. (optional) start everything including n8n + Windmill
+./scripts/start.sh --all
+
+# 4. Sync the OFM API key into .env and reload Open WebUI
+./scripts/sync-ofm-key.sh
 ```
 
-Then open:
+Open:
 
-- Chat: <http://localhost:3000> — register the first user (becomes admin); the
-  OFM models list appears automatically once the key is synced.
-- Tasks: <http://localhost:3456> — register the first account; it becomes admin.
+- **OFM management UI:** http://localhost:18900
+- **Open WebUI chat:** http://localhost:3000 — register first user (becomes admin), then add the OFM connection at `http://ofm:18900/v1` with the `forwardKey` from `./scripts/get-key.sh`
+- **Vikunja tasks:** http://localhost:3456
 
-## Full stack (add automation)
+## How the merge works
 
-```bash
-./scripts/start.sh --all       # starts n8n + Windmill (+ Postgres)
-```
+Both `lab-docker` and `ofm-docker` were unrelated projects that shared root-level
+file names (`.env.example`, `.gitignore`, `README.md`, `docker-compose.yml`,
+`scripts/reset.sh`). Instead of a direct `git merge` (which produces
+`add/add` conflicts on every overlapping file), they were combined into **one
+coherent project**:
 
-- n8n: <http://localhost:5678> — create the owner account.
-- Windmill: <http://localhost:8000> — default login `admin@windmill.dev` /
-  `changeme`; change it immediately in Settings.
-
-## Wiring automation to OFM
-
-### n8n
-
-1. Credentials → New → **Header Auth**: name `OFM`, header `Authorization`,
-   value `Bearer <forwardKey>` (printed by `./scripts/sync-ofm-key.sh`).
-2. Workflows → Import from File → `examples/n8n/github-readme-summarize.json`.
-3. In the **Ask OFM model** node, replace `YOUR_OFM_KEY` with the key (or use
-   the Header Auth credential on that node).
-4. The optional Telegram node: add a Telegram bot credential
-   (BotFather token) and your chat id, then enable the node.
-5. Active the workflow (toggle top-right). It fetches a README, asks the OFM
-   model for a 5-bullet summary every 6 hours.
-
-### Windmill
-
-1. Settings → Secrets → add `OFM_API_KEY` = the OFM forwardKey.
-2. Scripts → New → paste `examples/windmill/summarize_readme.py`.
-3. Run once, then add a Schedule (cron `0 */6 * * *`) for recurring summaries.
-4. Other machines/scripts in the lab can call this script through Windmill's
-   generated HTTP endpoint.
+- The OFM standalone server (`ofm-docker`) became the `ofm` service in a single
+  `docker-compose.yml`, built from the unified `Dockerfile`.
+- Lab services (`open-webui`, `vikunja`, `n8n`, `windmill`) now declare
+  `depends_on: ofm` and reach it at `http://ofm:18900/v1` over Docker DNS.
+- All `host.docker.internal:host-gateway` entries were removed — containers talk
+  to OFM through the shared `labnet` network instead.
+- Data lives under `./data/<service>` so everything stays together.
+- `scripts/sync-ofm-key.sh` now reads `./data/ofm/settings.json` (local bind
+  mount) instead of a sibling `../ofm-docker` path.
 
 ## Scripts
 
 | Script | What it does |
 |---|---|
-| `./scripts/start.sh [--all]` | Start chat+tasks, or everything with `--all` |
-| `./scripts/stop.sh` | Stop containers (data kept) |
+| `./scripts/start.sh [--all]` | Build + start OFM + chat + tasks, or everything with `--all` |
+| `./scripts/stop.sh` | Stop all containers (data kept) |
 | `./scripts/status.sh` | Container status, listening ports, OFM model count |
 | `./scripts/sync-ofm-key.sh` | Read OFM `forwardKey`, write `.env`, reload Open WebUI |
 | `./scripts/reset.sh [--all]` | Stop, fix `./data` permissions from inside containers, start |
+| `./scripts/check-ofm-connection.sh` | Diagnose OFM connectivity (key, host, container, .env) |
+| `./scripts/test-api.sh` | `GET /v1/models` smoke test |
+| `./scripts/ofm-chat.sh` | Interactive OpenCode-style chat CLI against OFM |
+| `./scripts/get-key.sh` | Print `forwardKey` / `standaloneLanKey` from the container |
 
-## Notes on resources
+## Configuration
 
-- Images are large: Open WebUI ~2 GB, n8n ~0.6 GB, Windmill ~1 GB,
-  Vikunja ~0.2 GB, Postgres ~0.3 GB. Start without `--all` if disk is tight.
-- Free OFM lanes are rate-limited (HTTP 429 under burst); add delays between
-  scheduled jobs and reuse one model instead of fanning out.
+| Variable | Default | Meaning |
+|---|---|---|
+| `OFM_REF` | `v2.9.2` | Upstream release tag built into the OFM image |
+| `OFM_PORT` | `18900` | Published port: socat listens here |
+| `OFM_INTERNAL_PORT` | `19000` | Node loopback listener inside the container |
+| `LAN_PORT` | `18901` | LAN inference relay port |
+| `OFM_BASE_URL` | `http://ofm:18900/v1` | OFM OpenAI-compatible endpoint (Docker DNS) |
+| `OFM_API_KEY` | — | Filled by `./scripts/sync-ofm-key.sh` |
+| `OPEN_WEBUI_PORT` | `3000` | |
+| `VIKUNJA_PORT` | `3456` | |
+| `N8N_PORT` | `5678` | |
+| `WINDMILL_PORT` | `8000` | |
+| `N8N_ENCRYPTION_KEY` | `change-me-...` | Generate once: `openssl rand -hex 32` |
+| `TZ` | `Africa/Casablanca` | |
+| `POSTGRES_PASSWORD` | `windmill` | |
+
+A `.env` at the project root overrides Compose variables (see `.env.example`).
+
+## Data persistence
+
+App state lives in bind mounts under `./data`:
+
+- `./data/ofm` — `settings.json` (API keys), usage stats, service lock, cached model lists
+- `./data/open-webui` — Open WebUI backend data
+- `./data/vikunja/vikunja.db` — Vikunja SQLite database
+- `./data/n8n` — n8n workflows and credentials
+- `./data/windmill` / `./data/windmill-pg` — Windmill app data + Postgres
+
+Because they are bind mounts next to the project, keys survive container rebuilds.
+
+## Notes
+
+- Images are large: Open WebUI ~2 GB, n8n ~0.6 GB, Windmill ~1 GB, Vikunja ~0.2 GB, Postgres ~0.3 GB. Start without `--all` if disk is tight.
+- Free OFM lanes are rate-limited (HTTP 429 under burst); add delays between scheduled jobs and reuse one model instead of fanning out.
 - Keep secrets out of public model prompts (Kilo free pool may log prompts).
-
-## Models missing from the Open WebUI selector
-
-Run the diagnostic first:
-
-```bash
-./scripts/check-ofm-connection.sh
-```
-
-It checks the OFM key, `localhost:18900/v1/models` from the host, and the
-Open WebUI container reaching OFM through `host.docker.internal`. Most common
-causes, in order:
-
-1. **Key never synced** — `./scripts/sync-ofm-key.sh`, wait for Open WebUI to
-   restart, hard-refresh the browser (Ctrl+Shift+R).
-2. **Connection added manually in the UI instead of env** — avatar (bottom-left)
-   → Settings → Connections (Admin Settings → External Connections → OpenAI API):
-   URL `http://host.docker.internal:18900/v1`, Key = forwardKey; save and refresh.
-3. **Container cannot reach the host (rootless/old Docker)** — the script prints
-   the fix: set `OFM_BASE_URL=http://<LAN-IP>:18900/v1` in `.env` (`hostname -I`
-   to get the IP), then `docker compose up -d --force-recreate open-webui`.
-4. **Model access restricted** — Admin Settings → Models: the external models
-   must be visible to the signed-in user.
-
-## Troubleshooting
-
-**Chat UI shows no models / 401.** Run `./scripts/sync-ofm-key.sh`, wait for
-Open WebUI to restart, refresh. Manual fallback: Open WebUI →
-Settings → Connections → OpenAI API → URL `http://host.docker.internal:18900/v1`,
-key = forwardKey.
-
-**`host.docker.internal` does not resolve.** Compose already passes
-`extra_hosts: host-gateway`; on very old Docker versions upgrade Docker or
-replace the URL with the host LAN IP (`hostname -I`).
-
-**Permission errors on `./data` after `docker compose down`.** Host `chmod`
-fails on files created by the container uid; run `./scripts/reset.sh`, which
-fixes ownership from inside the containers.
-
-**Port already in use.** Change the mapping in `.env` (`N8N_PORT`, etc.) and
-restart.
-
-**OFM itself down.** This dashboard calls `http://host.docker.internal:18900`;
-check `cd ../ofm-docker && docker compose ps` and `./scripts/reset.sh` there.

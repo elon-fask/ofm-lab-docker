@@ -1,2 +1,4 @@
 data/
+.env
 .dockerignore
+.ofm-chat-history.jsonl

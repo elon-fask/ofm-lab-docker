@@ -1,15 +1,27 @@
-# Lab dashboard: chat (Open WebUI) + tasks (Vikunja) + automation (n8n, Windmill)
-# Talks to the OFM standalone API (../ofm-docker) through host.docker.internal.
+# Unified OFM + Lab Docker Compose
+#
+# One project, one network, interconnected containers:
+#
+#   ofm          - Our Free Model standalone backend (OpenAI-compatible API)
+#   open-webui   - Web chat against OFM models
+#   vikunja      - Kanban / tasks
+#   n8n          - Visual workflows (automation profile)
+#   windmill     - Code-first Python/TS scripts (automation profile)
+#
+# Lab services reach OFM at http://ofm:18900/v1 via Docker DNS on the shared
+# `labnet` bridge network (no host.docker.internal needed).
 #
 # Quick start:
-#   ./scripts/start.sh            # chat + tasks only (light)
-#   ./scripts/start.sh --all       # chat + tasks + n8n + Windmill
+#   ./scripts/start.sh            # chat + tasks + OFM (light)
+#   ./scripts/start.sh --all       # also n8n + Windmill
 #
 # Ports (override in .env):
-#   3000  Open WebUI   chat web UI against OFM models
-#   3456  Vikunja      kanban / lists / Gantt tasks
-#   5678  n8n          visual workflows (Telegram, GitHub, OFM calls)
-#   8000  Windmill     code-first Python/TS scripts + scheduled jobs
+#   18900  OFM management UI + local OpenAI-compatible API
+#   18901  OFM LAN relay (inference only)
+#   3000   Open WebUI chat
+#   3456   Vikunja tasks
+#   5678   n8n (--all)
+#   8000   Windmill (--all)
 
 name: lab
 
@@ -18,29 +30,76 @@ networks:
     driver: bridge
 
 services:
-  # ---------- Chat ----------
+  # ========================================================================
+  # Backend: Our Free Model (standalone server)
+  # ========================================================================
+  ofm:
+    build:
+      context: .
+      args:
+        OFM_REF: ${OFM_REF:-v2.9.2}
+    image: ofm-standalone:${OFM_REF:-v2.9.2}
+    container_name: lab-ofm
+    environment:
+      # Published port: socat listens here on 0.0.0.0 and forwards to node.
+      OFM_PORT: "18900"
+      ENABLE_SOCAT: "1"
+
+      # Node service binds loopback only on this internal port (never published).
+      # Must differ from OFM_PORT to avoid EADDRINUSE between socat and node.
+      OFM_INTERNAL_PORT: "19000"
+
+      # LAN inference relay: binds 0.0.0.0, inference only, separate key.
+      ENABLE_LAN: "1"
+      LAN_PORT: "18901"
+
+      # "1" = skip startup/periodic model refresh; manual refresh still works.
+      NO_REFRESH: "0"
+      OUR_FREE_MODEL_FREE_TRANSPORT: "node"
+    ports:
+      - "${OFM_PORT:-18900}:18900"   # management UI + local API (via socat)
+      - "${LAN_PORT:-18901}:18901"   # LAN relay (OpenAI-compatible, LAN key)
+    volumes:
+      - ./data/ofm:/data
+    stop_grace_period: 20s
+    restart: unless-stopped
+    networks:
+      - labnet
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:19000/').then(r=>process.exit(r.status>=500?1:0)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
+
+  # ========================================================================
+  # Chat: Open WebUI
+  # ========================================================================
   open-webui:
     image: ghcr.io/open-webui/open-webui:main
     container_name: lab-open-webui
     ports:
       - "${OPEN_WEBUI_PORT:-3000}:8080"
     environment:
-      # OFM OpenAI-compatible endpoint (filled by scripts/sync-ofm-key.sh)
-      OPENAI_API_BASE_URLS: ${OFM_BASE_URL:-http://host.docker.internal:18900/v1}
+      # OFM OpenAI-compatible endpoint via Docker DNS on the shared network.
+      OPENAI_API_BASE_URLS: ${OFM_BASE_URL:-http://ofm:18900/v1}
       OPENAI_API_KEYS: ${OFM_API_KEY:-}
-      OPENAI_API_BASE_URL: ${OFM_BASE_URL:-http://host.docker.internal:18900/v1}
+      OPENAI_API_BASE_URL: ${OFM_BASE_URL:-http://ofm:18900/v1}
       OPENAI_API_KEY: ${OFM_API_KEY:-}
       WEBUI_AUTH: "true"
       ENABLE_OPENAI_API: "true"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     volumes:
       - ./data/open-webui:/app/backend/data
     restart: unless-stopped
+    depends_on:
+      ofm:
+        condition: service_healthy
     networks:
       - labnet
 
-  # ---------- Tasks ----------
+  # ========================================================================
+  # Tasks: Vikunja
+  # ========================================================================
   vikunja:
     image: vikunja/vikunja:latest
     container_name: lab-vikunja
@@ -53,10 +112,14 @@ services:
     volumes:
       - ./data/vikunja/vikunja.db:/app/vikunja.db
     restart: unless-stopped
+    depends_on:
+      - ofm
     networks:
       - labnet
 
-  # ---------- Automation: n8n (visual workflows) ----------
+  # ========================================================================
+  # Automation: n8n (visual workflows)
+  # ========================================================================
   n8n:
     image: n8nio/n8n:latest
     container_name: lab-n8n
@@ -73,15 +136,17 @@ services:
       N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-change-me-to-a-long-random-string}
       N8N_SECURE_COOKIE: "false"
       N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     volumes:
       - ./data/n8n:/home/node/.n8n
     restart: unless-stopped
+    depends_on:
+      - ofm
     networks:
       - labnet
 
-  # ---------- Automation: Windmill (code-first) ----------
+  # ========================================================================
+  # Automation: Windmill (code-first) + Postgres
+  # ========================================================================
   windmill-db:
     image: postgres:16-alpine
     container_name: lab-windmill-db
@@ -108,12 +173,11 @@ services:
       DATABASE_URL: postgresql://windmill:${POSTGRES_PASSWORD:-windmill}@windmill-db:5432/windmill
       BASE_URL: http://localhost:${WINDMILL_PORT:-8000}/
       NUM_WORKERS: "2"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     volumes:
       - ./data/windmill:/app/windmill
     depends_on:
       - windmill-db
+      - ofm
     restart: unless-stopped
     networks:
       - labnet
