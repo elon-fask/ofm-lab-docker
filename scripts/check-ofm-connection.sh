@@ -6,15 +6,15 @@ set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 OFM_DIR="${OFM_PROJECT_DIR:-../ofm-docker}"
-ok()  { printf '  \033[32m[PASS]\033[0m %s\n' "$*"; }
+ok() { printf '  \033[32m[PASS]\033[0m %s\n' "$*"; }
 bad() { printf '  \033[31m[FAIL]\033[0m %s\n' "$*"; }
-info(){ printf '  \033[36m[..]\033[0m %s\n' "$*"; }
+info() { printf '  \033[36m[..]\033[0m %s\n' "$*"; }
 
 echo "== 1. OFM forwardKey =="
 KEY=""
 if [[ -f "$OFM_DIR/data/settings.json" ]]; then
   KEY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("forwardKey",""))' \
-      "$OFM_DIR/data/settings.json" 2>/dev/null || true)"
+    "$OFM_DIR/data/settings.json" 2>/dev/null || true)"
 fi
 if [[ -z "$KEY" ]]; then
   KEY="$(docker compose -f "$OFM_DIR/docker-compose.yml" exec -T ofm node -e \
@@ -45,7 +45,7 @@ if docker compose ps -q open-webui >/dev/null 2>&1 && [[ -n "$(docker compose ps
 import sys, json, urllib.request
 key = sys.argv[1]
 req = urllib.request.Request(
-    "http://host.docker.internal:18900/v1/models",
+    "http://localhost:18900/v1/models",
     headers={"Authorization": f"Bearer {key}"})
 try:
     with urllib.request.urlopen(req, timeout=5) as r:
